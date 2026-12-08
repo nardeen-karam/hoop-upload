@@ -12,6 +12,8 @@ npm start
 
 Open http://localhost:3000.
 
+To run it online, open https://codesandbox.io/p/sandbox/github/nardeen-karam/hoop-upload. CodeSandbox starts the server for you (see `.codesandbox/tasks.json`). The first start takes about a minute, and uploads live only in that sandbox.
+
 Set `PORT` to use another port. The server listens on `127.0.0.1` only; set `HOST=0.0.0.0` if you want other devices on your network to reach it.
 
 ## How to play
