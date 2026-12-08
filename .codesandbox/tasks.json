@@ -1,0 +1,11 @@
+{
+  "setupTasks": [],
+  "tasks": {
+    "start": {
+      "name": "Hoop Upload server",
+      "command": "HOST=0.0.0.0 PORT=3000 npm start",
+      "runAtStart": true,
+      "preview": { "port": 3000 }
+    }
+  }
+}
