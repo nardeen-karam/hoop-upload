@@ -353,9 +353,9 @@ function drawEmpty() {
   if (active || balls.length) return;
   ctx.textAlign = 'center'; ctx.fillStyle = 'rgba(255,255,255,.85)';
   ctx.font = 'bold 26px system-ui, sans-serif';
-  ctx.fillText('Drop files anywhere, or press "Add files"', W / 2 - 60, H / 2 - 20);
+  ctx.fillText('Drop files anywhere, or press "Add files"', W / 2, H / 2 - 20);
   ctx.font = '16px system-ui, sans-serif'; ctx.fillStyle = 'rgba(255,255,255,.65)';
-  ctx.fillText('Every file becomes a basketball. Sink it to upload it.', W / 2 - 60, H / 2 + 14);
+  ctx.fillText('Every file becomes a basketball. Sink it to upload it.', W / 2, H / 2 + 14);
 }
 
 // Physics runs at a fixed 60 steps per second, so the throw feels the same on 60 Hz and 120 Hz screens.
