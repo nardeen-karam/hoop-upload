@@ -1,0 +1,730 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hoop Upload</title>
+<style>
+  :root { --wood: #e9b872; --wood-dark: #c98f45; --ink: #1d1b19; --panel: rgba(255,255,255,.92); }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; color: var(--ink); overflow: hidden; }
+  body { display: flex; flex-direction: column; background: #20263a; }
+  header { display: flex; align-items: center; gap: 16px; padding: 10px 18px; background: #12151f; color: #fff; flex-wrap: wrap; }
+  header h1 { font-size: 20px; margin: 0; letter-spacing: .5px; }
+  header h1 span { color: #ff8a2a; }
+  .btn { background: #ff7a1a; color: #fff; border: 0; border-radius: 999px; padding: 8px 16px; font-weight: 600; font-size: 14px; cursor: pointer; }
+  .btn:hover { background: #ff8f3d; }
+  .view { display: flex; background: #262c3d; border-radius: 999px; padding: 3px; }
+  .view button { background: none; border: 0; color: #c9cede; padding: 6px 12px; border-radius: 999px; font-size: 13px; cursor: pointer; }
+  .view button.on { background: #fff; color: var(--ink); font-weight: 600; }
+  .stats { margin-left: auto; display: flex; gap: 18px; font-size: 14px; opacity: .9; }
+  .stats b { color: #ffb36b; font-size: 16px; }
+  main { position: relative; flex: 1; min-height: 0; }
+  canvas { display: block; width: 100%; height: 100%; touch-action: none; cursor: grab; }
+  canvas.aiming { cursor: grabbing; }
+  #drop { position: absolute; inset: 0; display: none; align-items: center; justify-content: center; background: rgba(255,122,26,.25); border: 4px dashed #ff7a1a; color: #fff; font-size: 28px; font-weight: 700; pointer-events: none; }
+  body.dragging #drop { display: flex; }
+  #queue { position: absolute; left: 12px; top: 50px; display: flex; flex-wrap: wrap; gap: 6px; max-width: 45%; }
+  .chip { background: var(--panel); border-radius: 999px; padding: 4px 10px; font-size: 12px; max-width: 180px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .chip.next { background: #ffe2c7; font-weight: 600; }
+  #made { position: absolute; right: 12px; bottom: 52px; width: 280px; max-height: 40%; overflow: auto; background: var(--panel); border-radius: 12px; padding: 10px 12px; font-size: 13px; }
+  #made h2 { margin: 0 0 6px; font-size: 13px; text-transform: uppercase; letter-spacing: .6px; color: #7a5a3a; }
+  #made ul { list-style: none; margin: 0; padding: 0; }
+  #made li { display: flex; justify-content: space-between; gap: 8px; padding: 3px 0; border-top: 1px solid #eee; }
+  #made li:first-child { border-top: 0; }
+  #made a { color: #c35400; text-decoration: none; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #made small { color: #888; flex-shrink: 0; }
+  #made .empty { color: #999; }
+  #help { position: absolute; left: 50%; transform: translateX(-50%); top: 12px; white-space: nowrap; font-size: 12px; color: #fff; background: rgba(0,0,0,.35); padding: 6px 10px; border-radius: 8px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>🏀 Hoop <span>Upload</span></h1>
+  <button class="btn" id="pick">Add files</button>
+  <input type="file" id="file" multiple hidden>
+  <div class="view" role="group" aria-label="Basket position">
+    <button data-mode="side">Basket on the side</button>
+    <button data-mode="front">Basket in front</button>
+  </div>
+  <div class="stats">
+    <div>Balls left <b id="left">0</b></div>
+    <div>Shots <b id="shots">0</b></div>
+    <div>Baskets <b id="baskets">0</b></div>
+  </div>
+</header>
+<main>
+  <canvas id="court"></canvas>
+  <div id="queue"></div>
+  <div id="made"><h2>In the net (uploaded)</h2><ul id="madeList"><li class="empty">Nothing yet. Make a basket!</li></ul></div>
+  <div id="help">Pull the ball back and let go to shoot. Space bar drops the current ball back in the rack.</div>
+  <div id="drop">Drop files to get balls 🏀</div>
+</main>
+
+<script>
+// ---------- Constants (pixels per frame at 60 fps) ----------
+const R = 26;            // ball radius
+const RIM_R = 5;         // rim end radius
+const G = 0.5;           // gravity
+const E = 0.55;          // bounciness on rim/board
+const MAX_PULL = 150;    // how far you can pull the ball back
+const POWER = 0.2;       // pull distance -> launch speed
+const NET_DEPTH = 70;
+
+const canvas = document.getElementById('court');
+const ctx = canvas.getContext('2d');
+let W, H, GROUND, hoop, spawn;
+
+function layout() {
+  const dpr = window.devicePixelRatio || 1;
+  W = canvas.clientWidth; H = canvas.clientHeight;
+  canvas.width = W * dpr; canvas.height = H * dpr;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  GROUND = H - 40;
+  const right = W - Math.max(60, W * 0.08);
+  const y = Math.max(170, H * 0.36);
+  hoop = { left: right - 100, right, y, board: { x: right + 6, w: 10, top: y - 125, bottom: y + 30 } };
+  spawn = { x: Math.max(180, W * 0.15), y: GROUND - R - 90 };
+  frontLayout();
+  if (mode === 'front') spawn = project(0, FR.holdY, FR.holdZ);
+  if (active && active.state === 'ready') { active.x = spawn.x; active.y = spawn.y; }
+}
+
+// ---------- State ----------
+const queue = [];        // files waiting for their turn
+const balls = [];        // balls in flight or falling through the net
+let active = null;       // ball held at the free-throw spot
+let aim = null;          // {x, y} where the ball is pulled to
+let shots = 0, baskets = 0;
+const popups = [];       // floating "SWISH!" texts
+let netWiggle = 0;
+let mode = localStorage.getItem('hoopView') === 'front' ? 'front' : 'side';
+
+function makeBall(file) {
+  const ext = (file.name.includes('.') ? file.name.split('.').pop() : 'file').slice(0, 4).toUpperCase();
+  return { file, ext, x: spawn.x, y: spawn.y, vx: 0, vy: 0, angle: 0, state: 'ready', rest: 0, alpha: 1 };
+}
+
+function nextBall() {
+  if (!active && queue.length) active = makeBall(queue.shift());
+  renderQueue();
+}
+
+function addFiles(list) {
+  for (const f of list) queue.push(f);
+  nextBall();
+}
+
+// ---------- Physics ----------
+function bounceOffPoint(b, px, py, pr) {
+  const dx = b.x - px, dy = b.y - py;
+  const d = Math.hypot(dx, dy) || 0.0001;
+  const min = R + pr;
+  if (d >= min) return false;
+  const nx = dx / d, ny = dy / d;
+  b.x = px + nx * min; b.y = py + ny * min;
+  const vn = b.vx * nx + b.vy * ny;
+  if (vn < 0) { b.vx -= (1 + E) * vn * nx; b.vy -= (1 + E) * vn * ny; }
+  return true;
+}
+
+function step(b, s) {
+  const prevY = b.y;
+  b.vy += G * s;
+  b.x += b.vx * s; b.y += b.vy * s;
+  b.angle += b.vx * s / R;
+
+  const hit1 = bounceOffPoint(b, hoop.left, hoop.y, RIM_R);
+  const hit2 = bounceOffPoint(b, hoop.right, hoop.y, RIM_R);
+  if (hit1 || hit2) netWiggle = Math.max(netWiggle, 0.4);
+
+  const bd = hoop.board;
+  const cx = Math.min(Math.max(b.x, bd.x), bd.x + bd.w);
+  const cy = Math.min(Math.max(b.y, bd.top), bd.bottom);
+  bounceOffPoint(b, cx, cy, 0);
+
+  // Went down through the ring between the two rim ends: that's a basket.
+  if (b.state === 'flying' && prevY < hoop.y && b.y >= hoop.y && b.vy > 0 &&
+      b.x > hoop.left + RIM_R && b.x < hoop.right - RIM_R) {
+    score(b);
+  }
+  // Inside the net: the mesh slows the ball and keeps it centred.
+  if (b.state === 'scored' && b.y > hoop.y && b.y < hoop.y + NET_DEPTH) {
+    const mid = (hoop.left + hoop.right) / 2;
+    b.vx = b.vx * 0.85 + (mid - b.x) * 0.02;
+    b.vy *= 0.97;
+  }
+
+  if (b.y + R > GROUND) {
+    b.y = GROUND - R;
+    if (b.vy > 0) b.vy *= -0.55;
+    if (Math.abs(b.vy) < 1.2) b.vy = 0;
+    b.vx *= 0.97;
+  }
+  if (b.x - R < 0) { b.x = R; b.vx = Math.abs(b.vx) * 0.6; }
+  if (b.x + R > W) { b.x = W - R; b.vx = -Math.abs(b.vx) * 0.6; }
+}
+
+function update() {
+  if (mode === 'front') frontUpdate(); else sideUpdate();
+  netWiggle *= 0.93;
+  for (let i = popups.length - 1; i >= 0; i--) if (--popups[i].life <= 0) popups.splice(i, 1);
+}
+
+// Missed: the ball goes back in the rack for another try.
+function missed(i, sx, sy) {
+  const b = balls[i];
+  balls.splice(i, 1);
+  queue.push(b.file);
+  popups.push({ text: 'Miss! Back to the rack', x: sx, y: sy, life: 60, color: '#fff' });
+  nextBall();
+}
+
+function sideUpdate() {
+  for (let i = balls.length - 1; i >= 0; i--) {
+    const b = balls[i];
+    for (let k = 0; k < 3; k++) step(b, 1 / 3);
+    const resting = b.y + R >= GROUND - 0.5 && Math.abs(b.vx) < 0.4 && b.vy === 0;
+    b.rest = resting ? b.rest + 1 : 0;
+    if (b.vx !== 0 && b.y + R >= GROUND - 0.5) b.vx *= 0.99;
+
+    if (b.state === 'scored' && b.y > hoop.y + NET_DEPTH) b.alpha -= 0.02;
+    if (b.state === 'scored' && b.alpha <= 0) balls.splice(i, 1);
+    if (b.state === 'flying' && b.rest > 40) missed(i, b.x, b.y - 40);
+  }
+}
+
+// ---------- Scoring = uploading ----------
+async function score(b) {
+  b.state = 'scored';
+  baskets++;
+  netWiggle = 1;
+  const c = mode === 'front' ? project(0, FR.rimY, FR.hoopZ) : { x: (hoop.left + hoop.right) / 2, y: hoop.y };
+  popups.push({ text: 'SWISH! Uploading…', x: c.x, y: c.y - 60, life: 90, color: '#ffb36b' });
+  updateStats();
+  try {
+    const res = await fetch('/upload?name=' + encodeURIComponent(b.file.name), { method: 'POST', body: b.file });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || res.statusText);
+    popups.push({ text: '✓ ' + data.name, x: c.x, y: c.y - 95, life: 120, color: '#8ef0a0' });
+    loadMade();
+  } catch (err) {
+    popups.push({ text: 'Upload failed: ' + err.message, x: W / 2, y: H / 2, life: 180, color: '#ff7b7b' });
+    baskets--; updateStats();
+    queue.push(b.file); nextBall();
+  }
+}
+
+// ---------- Drawing ----------
+function drawCourt() {
+  const sky = ctx.createLinearGradient(0, 0, 0, GROUND);
+  sky.addColorStop(0, '#2b3350'); sky.addColorStop(1, '#46507a');
+  ctx.fillStyle = sky; ctx.fillRect(0, 0, W, GROUND);
+  // Floor boards
+  ctx.fillStyle = '#e9b872'; ctx.fillRect(0, GROUND, W, H - GROUND);
+  ctx.strokeStyle = '#c98f45'; ctx.lineWidth = 1;
+  for (let x = 0; x < W; x += 60) { ctx.beginPath(); ctx.moveTo(x, GROUND); ctx.lineTo(x - 20, H); ctx.stroke(); }
+  // Free-throw spot
+  ctx.fillStyle = 'rgba(255,255,255,.25)';
+  ctx.beginPath(); ctx.ellipse(spawn.x, GROUND + 8, 50, 6, 0, 0, Math.PI * 2); ctx.fill();
+}
+
+function drawHoopBack() {
+  const bd = hoop.board;
+  // Pole and arm
+  ctx.fillStyle = '#555c6e';
+  ctx.fillRect(bd.x + bd.w + 18, bd.top + 20, 12, GROUND - bd.top - 20);
+  ctx.fillRect(bd.x + bd.w, hoop.y - 20, 22, 8);
+  // Backboard
+  ctx.fillStyle = 'rgba(255,255,255,.9)';
+  ctx.fillRect(bd.x, bd.top, bd.w, bd.bottom - bd.top);
+  ctx.strokeStyle = '#d33'; ctx.lineWidth = 2;
+  ctx.strokeRect(bd.x, hoop.y - 45, bd.w, 45);
+}
+
+function drawNetAndRim() {
+  const t = performance.now() / 60;
+  const top = [], bottom = [];
+  const n = 7;
+  const mid = (hoop.left + hoop.right) / 2;
+  for (let i = 0; i < n; i++) {
+    const f = i / (n - 1);
+    const wig = Math.sin(t + i) * 6 * netWiggle;
+    top.push([hoop.left + f * (hoop.right - hoop.left), hoop.y]);
+    bottom.push([mid - 28 + f * 56 + wig, hoop.y + NET_DEPTH + Math.abs(wig) * 0.5]);
+  }
+  ctx.strokeStyle = 'rgba(255,255,255,.85)'; ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  for (let i = 0; i < n; i++) {
+    ctx.moveTo(...top[i]); ctx.lineTo(...bottom[i]);
+    if (i < n - 1) { ctx.moveTo(...top[i]); ctx.lineTo(...bottom[i + 1]); ctx.moveTo(...top[i + 1]); ctx.lineTo(...bottom[i]); }
+  }
+  for (const k of [0.35, 0.7]) {
+    ctx.moveTo(top[0][0] + (bottom[0][0] - top[0][0]) * k, hoop.y + NET_DEPTH * k);
+    ctx.lineTo(top[n - 1][0] + (bottom[n - 1][0] - top[n - 1][0]) * k, hoop.y + NET_DEPTH * k);
+  }
+  ctx.moveTo(...bottom[0]); ctx.lineTo(...bottom[n - 1]);
+  ctx.stroke();
+  // Rim
+  ctx.strokeStyle = '#ff4b1f'; ctx.lineWidth = 5; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(hoop.left, hoop.y); ctx.lineTo(hoop.right + 6, hoop.y); ctx.stroke();
+}
+
+function drawBall(b, showName) {
+  ctx.save();
+  ctx.globalAlpha = Math.max(0, b.alpha);
+  // Shadow on the floor
+  const h = Math.max(0, GROUND - (b.y + R));
+  ctx.fillStyle = `rgba(0,0,0,${0.25 * Math.max(0.2, 1 - h / 400)})`;
+  ctx.beginPath(); ctx.ellipse(b.x, GROUND + 4, R * (1 - Math.min(h, 400) / 800), 5, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+  paintBall(b, b.x, b.y, R, showName);
+}
+
+// Draws a ball of screen radius r at (x, y). Both views use it.
+function paintBall(b, x, y, r, showName) {
+  ctx.save();
+  ctx.globalAlpha = Math.max(0, b.alpha);
+  ctx.translate(x, y);
+  ctx.save();
+  ctx.rotate(b.angle);
+  const grad = ctx.createRadialGradient(-r * 0.3, -r * 0.4, r * 0.15, 0, 0, r);
+  grad.addColorStop(0, '#ffa552'); grad.addColorStop(1, '#d9560b');
+  ctx.fillStyle = grad;
+  ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = '#3a1a05'; ctx.lineWidth = Math.max(1, r / 16);
+  ctx.beginPath(); ctx.arc(0, 0, r, 0, Math.PI * 2); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(-r, 0); ctx.lineTo(r, 0); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(0, -r); ctx.lineTo(0, r); ctx.stroke();
+  ctx.beginPath(); ctx.arc(-r * 1.25, 0, r * 0.85, -0.85, 0.85); ctx.stroke();
+  ctx.beginPath(); ctx.arc(r * 1.25, 0, r * 0.85, Math.PI - 0.85, Math.PI + 0.85); ctx.stroke();
+  ctx.restore();
+
+  // File type label stays upright and scales with the ball
+  const fs = Math.max(7, Math.min(14, 12 * r / R));
+  ctx.font = `bold ${fs}px system-ui, sans-serif`;
+  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillStyle = 'rgba(255,255,255,.92)';
+  const tw = ctx.measureText(b.ext).width + fs * 0.6;
+  ctx.fillRect(-tw / 2, -fs * 0.66, tw, fs * 1.33);
+  ctx.fillStyle = '#3a1a05'; ctx.fillText(b.ext, 0, 0);
+
+  if (showName) {
+    const name = b.file.name.length > 28 ? b.file.name.slice(0, 25) + '…' : b.file.name;
+    ctx.font = '600 13px system-ui, sans-serif';
+    ctx.fillStyle = '#fff'; ctx.fillText(name, 0, -r - 14);
+    ctx.font = '11px system-ui, sans-serif'; ctx.fillStyle = 'rgba(255,255,255,.7)';
+    ctx.fillText(formatSize(b.file.size), 0, -r - 30);
+  }
+  ctx.restore();
+}
+
+function drawAim() {
+  if (!aim || !active) return;
+  const vx = (spawn.x - aim.x) * POWER, vy = (spawn.y - aim.y) * POWER;
+  // Band back to the free-throw spot
+  ctx.strokeStyle = 'rgba(255,255,255,.5)'; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.moveTo(spawn.x, spawn.y); ctx.lineTo(aim.x, aim.y); ctx.stroke();
+  // Short preview of the arc so it still takes skill
+  let x = aim.x, y = aim.y, svx = vx, svy = vy;
+  ctx.fillStyle = 'rgba(255,255,255,.75)';
+  for (let i = 0; i < 40; i++) {
+    svy += G; x += svx; y += svy;
+    if (i % 3 === 0) { ctx.globalAlpha = 1 - i / 40; ctx.beginPath(); ctx.arc(x, y, 3, 0, Math.PI * 2); ctx.fill(); }
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawPopups() {
+  ctx.textAlign = 'center'; ctx.font = 'bold 20px system-ui, sans-serif';
+  for (const p of popups) {
+    ctx.globalAlpha = Math.min(1, p.life / 30);
+    ctx.fillStyle = p.color;
+    ctx.fillText(p.text, p.x, p.y - (90 - p.life) * 0.3);
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawEmpty() {
+  if (active || balls.length) return;
+  ctx.textAlign = 'center'; ctx.fillStyle = 'rgba(255,255,255,.85)';
+  ctx.font = 'bold 26px system-ui, sans-serif';
+  ctx.fillText('Drop files anywhere, or press "Add files"', W / 2 - 60, H / 2 - 20);
+  ctx.font = '16px system-ui, sans-serif'; ctx.fillStyle = 'rgba(255,255,255,.65)';
+  ctx.fillText('Every file becomes a basketball. Sink it to upload it.', W / 2 - 60, H / 2 + 14);
+}
+
+// Physics runs at a fixed 60 steps per second, so the throw feels the same on 60 Hz and 120 Hz screens.
+let lastTime = performance.now(), acc = 0;
+function frame(now = performance.now()) {
+  acc = Math.min(acc + (now - lastTime), 250); lastTime = now;
+  while (acc >= 1000 / 60) { update(); acc -= 1000 / 60; }
+  ctx.clearRect(0, 0, W, H);
+  if (mode === 'front') {
+    drawFront();
+  } else {
+    drawCourt();
+    drawHoopBack();
+    for (const b of balls) drawBall(b, false);
+    drawNetAndRim();
+    drawAim();
+    if (active) drawBall(active, true);
+  }
+  drawPopups();
+  drawEmpty();
+  requestAnimationFrame(frame);
+}
+
+// ---------- Front view: a simple 3D court seen from behind the shooter ----------
+// World units are metres (x right, y up, z away from you) with real hoop sizes,
+// drawn with a plain pinhole projection. The side view keeps its own pixel physics.
+const FR = {
+  g: 9.8, ballR: 0.12, rimR: 0.23, tube: 0.012, rimY: 3.05, hoopZ: 4.6,
+  boardW: 1.8, boardH: 1.05, boardBottom: 2.9, netDepth: 0.45,
+  camY: 1.7, camZ: -2.2, holdY: 1.5, holdZ: 0, e: 0.55,
+  angle: 52 * Math.PI / 180,  // fixed launch angle: pull length sets power, pull sideways aims
+};
+FR.boardZ = FR.hoopZ + FR.rimR + 0.15;
+let cam = { cx: 0, cy: 0, f: 1 };
+
+function frontLayout() {
+  cam = { cx: W / 2, cy: H * 0.55, f: Math.min(W * 0.9, H * 1.25) };
+}
+
+function project(x, y, z) {
+  const d = Math.max(0.05, z - FR.camZ);
+  const s = cam.f / d;
+  return { x: cam.cx + x * s, y: cam.cy - (y - FR.camY) * s, s };
+}
+
+function frontLaunch(b, pullX, pullY) {
+  // Start from where the ball was pulled to on screen, at the free-throw line.
+  const d = FR.holdZ - FR.camZ;
+  b.x = (b.x - cam.cx) * d / cam.f;
+  b.y = FR.camY - (b.y - cam.cy) * d / cam.f;
+  b.z = FR.holdZ;
+  const power = Math.min(1, Math.max(0, pullY / MAX_PULL));
+  const v = 3.5 + 6 * power;
+  b.vx = -pullX * 0.006;
+  b.vy = v * Math.sin(FR.angle);
+  b.vz = v * Math.cos(FR.angle);
+  b.t = 0;
+}
+
+function bounce3(b, px, py, pz, pr) {
+  const dx = b.x - px, dy = b.y - py, dz = b.z - pz;
+  const d = Math.hypot(dx, dy, dz) || 1e-6;
+  const min = FR.ballR + pr;
+  if (d >= min) return false;
+  const nx = dx / d, ny = dy / d, nz = dz / d;
+  b.x = px + nx * min; b.y = py + ny * min; b.z = pz + nz * min;
+  const vn = b.vx * nx + b.vy * ny + b.vz * nz;
+  if (vn < 0) { b.vx -= (1 + FR.e) * vn * nx; b.vy -= (1 + FR.e) * vn * ny; b.vz -= (1 + FR.e) * vn * nz; }
+  return true;
+}
+
+function frontStep(b, dt) {
+  const prevY = b.y;
+  b.vy -= FR.g * dt;
+  b.x += b.vx * dt; b.y += b.vy * dt; b.z += b.vz * dt;
+  b.angle -= b.vz * dt / FR.ballR * 0.5;
+
+  // Rim is a ring: bounce off its nearest point.
+  const hx = b.x, hz = b.z - FR.hoopZ;
+  const hd = Math.hypot(hx, hz) || 1e-6;
+  if (bounce3(b, hx / hd * FR.rimR, FR.rimY, FR.hoopZ + hz / hd * FR.rimR, FR.tube)) netWiggle = Math.max(netWiggle, 0.4);
+
+  // Backboard: a flat panel facing you.
+  const bb = FR.boardZ;
+  if (b.vz > 0 && b.z + FR.ballR > bb && b.z < bb + 0.1 && Math.abs(b.x) < FR.boardW / 2 &&
+      b.y > FR.boardBottom && b.y < FR.boardBottom + FR.boardH) {
+    b.z = bb - FR.ballR; b.vz = -b.vz * FR.e;
+  }
+
+  // Dropped down through the ring: basket.
+  const inRing = Math.hypot(b.x, b.z - FR.hoopZ) < FR.rimR - FR.tube;
+  if (b.state === 'flying' && prevY > FR.rimY && b.y <= FR.rimY && b.vy < 0 && inRing) score(b);
+  // Inside the net: the mesh slows the ball and centres it.
+  if (b.state === 'scored' && b.y < FR.rimY && b.y > FR.rimY - FR.netDepth) {
+    b.vx = b.vx * 0.9 - b.x * 0.6; b.vz = b.vz * 0.9 - (b.z - FR.hoopZ) * 0.6;
+    b.vy *= 0.985;
+  }
+
+  if (b.y < FR.ballR) {
+    b.y = FR.ballR;
+    if (b.vy < 0) b.vy *= -0.55;
+    if (Math.abs(b.vy) < 0.5) b.vy = 0;
+    b.vx *= 0.98; b.vz *= 0.98;
+  }
+}
+
+function frontUpdate() {
+  for (let i = balls.length - 1; i >= 0; i--) {
+    const b = balls[i];
+    for (let k = 0; k < 3; k++) frontStep(b, 1 / 180);
+    b.t += 1 / 60;
+    const resting = b.y <= FR.ballR + 0.001 && Math.hypot(b.vx, b.vz) < 0.3 && b.vy === 0;
+    b.rest = resting ? b.rest + 1 : 0;
+    if (b.state === 'scored' && b.y < FR.rimY - FR.netDepth) b.alpha -= 0.02;
+    if (b.state === 'scored' && b.alpha <= 0) { balls.splice(i, 1); continue; }
+    if (b.state === 'flying' && (b.rest > 40 || b.t > 5 || b.z < FR.camZ + 0.6 || Math.abs(b.x) > 6)) {
+      const p = project(Math.max(-2, Math.min(2, b.x)), Math.max(b.y, 1.5), Math.max(b.z, 1));
+      missed(i, p.x, p.y - 40);
+    }
+  }
+}
+
+function line3(a, b) {
+  const p = project(...a), q = project(...b);
+  ctx.moveTo(p.x, p.y); ctx.lineTo(q.x, q.y);
+}
+
+function poly3(points, fill) {
+  ctx.beginPath();
+  points.forEach((pt, i) => { const p = project(...pt); i ? ctx.lineTo(p.x, p.y) : ctx.moveTo(p.x, p.y); });
+  ctx.closePath();
+  ctx.fillStyle = fill; ctx.fill();
+}
+
+function drawFrontCourt() {
+  const far = FR.boardZ + 1.4;
+  const horizon = project(0, 0, far).y;
+  const wall = ctx.createLinearGradient(0, 0, 0, horizon);
+  wall.addColorStop(0, '#2b3350'); wall.addColorStop(1, '#46507a');
+  ctx.fillStyle = wall; ctx.fillRect(0, 0, W, horizon);
+  poly3([[-12, 0, FR.camZ + 0.3], [12, 0, FR.camZ + 0.3], [12, 0, far], [-12, 0, far]], '#e9b872');
+  // Floor boards running towards the hoop
+  ctx.strokeStyle = '#c98f45'; ctx.lineWidth = 1; ctx.beginPath();
+  for (let x = -12; x <= 12; x += 0.6) line3([x, 0, FR.camZ + 0.3], [x, 0, far]);
+  ctx.stroke();
+  // The key and the free-throw line
+  ctx.strokeStyle = 'rgba(255,255,255,.8)'; ctx.lineWidth = 2; ctx.beginPath();
+  const base = FR.hoopZ + 1.2;
+  line3([-2.45, 0, 0], [2.45, 0, 0]); line3([-2.45, 0, 0], [-2.45, 0, base]); line3([2.45, 0, 0], [2.45, 0, base]);
+  line3([-6, 0, base], [6, 0, base]);
+  ctx.stroke();
+}
+
+function rimPoints(n, y, r, wig = 0) {
+  const t = performance.now() / 60, pts = [];
+  for (let i = 0; i < n; i++) {
+    const a = (i / n) * Math.PI * 2;
+    const w = wig ? Math.sin(t + i) * 0.03 * netWiggle : 0;
+    pts.push([Math.cos(a) * r + w, y, FR.hoopZ + Math.sin(a) * r]);
+  }
+  return pts;
+}
+
+function drawFrontHoop(part) {
+  const n = 16;
+  const top = rimPoints(n, FR.rimY, FR.rimR);
+  const bottom = rimPoints(n, FR.rimY - FR.netDepth, FR.rimR * 0.6, true);
+  if (part === 'back') {
+    // Pole, board, square and arm
+    const pz = FR.boardZ + 0.9;
+    poly3([[-0.08, 0, pz], [0.08, 0, pz], [0.08, FR.boardBottom + 0.3, pz], [-0.08, FR.boardBottom + 0.3, pz]], '#8d96ab');
+    const bx = FR.boardW / 2, b0 = FR.boardBottom, b1 = b0 + FR.boardH;
+    poly3([[-bx, b0, FR.boardZ], [bx, b0, FR.boardZ], [bx, b1, FR.boardZ], [-bx, b1, FR.boardZ]], 'rgba(255,255,255,.92)');
+    ctx.strokeStyle = '#d33'; ctx.lineWidth = 3; ctx.beginPath();
+    const s0 = FR.rimY + 0.05, s1 = s0 + 0.45;
+    line3([-0.3, s0, FR.boardZ], [0.3, s0, FR.boardZ]); line3([0.3, s0, FR.boardZ], [0.3, s1, FR.boardZ]);
+    line3([0.3, s1, FR.boardZ], [-0.3, s1, FR.boardZ]); line3([-0.3, s1, FR.boardZ], [-0.3, s0, FR.boardZ]);
+    ctx.stroke();
+    ctx.strokeStyle = '#ff4b1f'; ctx.lineWidth = 4; ctx.beginPath();
+    line3([0, FR.rimY, FR.hoopZ + FR.rimR], [0, FR.rimY, FR.boardZ]); ctx.stroke();
+  }
+  // Back half (far side) first, front half after the ball inside it.
+  const wantBack = part === 'back';
+  ctx.strokeStyle = 'rgba(255,255,255,.85)'; ctx.lineWidth = 1.4; ctx.beginPath();
+  for (let i = 0; i < n; i++) {
+    const far = top[i][2] > FR.hoopZ;
+    if (far !== wantBack) continue;
+    line3(top[i], bottom[i]); line3(top[i], bottom[(i + 1) % n]); line3(top[(i + 1) % n], bottom[i]);
+    line3(bottom[i], bottom[(i + 1) % n]);
+  }
+  ctx.stroke();
+  ctx.strokeStyle = '#ff4b1f'; ctx.lineWidth = 4; ctx.lineCap = 'round'; ctx.beginPath();
+  for (let i = 0; i < n; i++) {
+    const a = top[i], b = top[(i + 1) % n];
+    if ((a[2] + b[2]) / 2 > FR.hoopZ === wantBack) line3(a, b);
+  }
+  ctx.stroke();
+}
+
+function drawFrontBall(b) {
+  const p = project(b.x, b.y, b.z);
+  // Shadow on the floor
+  const sh = project(b.x, 0, b.z);
+  ctx.fillStyle = `rgba(0,0,0,${0.3 * Math.max(0.15, 1 - b.y / 4) * Math.max(0, b.alpha)})`;
+  ctx.beginPath(); ctx.ellipse(sh.x, sh.y, FR.ballR * sh.s, FR.ballR * sh.s * 0.3, 0, 0, Math.PI * 2); ctx.fill();
+  paintBall(b, p.x, p.y, FR.ballR * p.s, false);
+}
+
+function drawFrontAim() {
+  if (!aim || !active) return;
+  const ghost = { x: aim.x, y: aim.y };
+  frontLaunch(ghost, aim.x - spawn.x, aim.y - spawn.y);
+  ctx.strokeStyle = 'rgba(255,255,255,.5)'; ctx.lineWidth = 3;
+  ctx.beginPath(); ctx.moveTo(spawn.x, spawn.y); ctx.lineTo(aim.x, aim.y); ctx.stroke();
+  // Show only the first part of the arc so it still takes skill
+  ctx.fillStyle = 'rgba(255,255,255,.8)';
+  for (let i = 1; i <= 14; i++) {
+    const t = i * 0.035;
+    const p = project(ghost.x + ghost.vx * t, ghost.y + ghost.vy * t - FR.g * t * t / 2, ghost.z + ghost.vz * t);
+    ctx.globalAlpha = 1 - i / 15;
+    ctx.beginPath(); ctx.arc(p.x, p.y, Math.max(2, 0.03 * p.s), 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+}
+
+function drawFront() {
+  drawFrontCourt();
+  drawFrontHoop('back');
+  // Far balls and balls in the net go behind the front of the net; near ones in front.
+  const sorted = [...balls].sort((a, b) => b.z - a.z);
+  const behind = sorted.filter((b) => b.state === 'scored' || b.z > FR.hoopZ);
+  const before = sorted.filter((b) => !behind.includes(b));
+  behind.forEach(drawFrontBall);
+  drawFrontHoop('front');
+  before.forEach(drawFrontBall);
+  drawFrontAim();
+  if (active) paintBall(active, active.x, active.y, FR.ballR * project(0, FR.holdY, FR.holdZ).s, true);
+}
+
+// ---------- Shooting ----------
+function pointer(e) {
+  const r = canvas.getBoundingClientRect();
+  return { x: e.clientX - r.left, y: e.clientY - r.top };
+}
+
+canvas.addEventListener('pointerdown', (e) => {
+  if (!active) return;
+  const p = pointer(e);
+  if (Math.hypot(p.x - spawn.x, p.y - spawn.y) > R * 3) return;
+  canvas.setPointerCapture(e.pointerId);
+  canvas.classList.add('aiming');
+  aim = { x: spawn.x, y: spawn.y };
+});
+
+canvas.addEventListener('pointermove', (e) => {
+  if (!aim) return;
+  const p = pointer(e);
+  let dx = p.x - spawn.x, dy = p.y - spawn.y;
+  const d = Math.hypot(dx, dy);
+  if (d > MAX_PULL) { dx *= MAX_PULL / d; dy *= MAX_PULL / d; }
+  aim = { x: spawn.x + dx, y: spawn.y + dy };
+  active.x = aim.x; active.y = aim.y;
+});
+
+function release() {
+  if (!aim || !active) return;
+  canvas.classList.remove('aiming');
+  const pullX = aim.x - spawn.x, pullY = aim.y - spawn.y;
+  aim = null;
+  if (Math.hypot(pullX, pullY) < 15) { active.x = spawn.x; active.y = spawn.y; return; } // a tap, not a shot
+  if (mode === 'front') frontLaunch(active, pullX, pullY);
+  else { active.vx = -pullX * POWER; active.vy = -pullY * POWER; }
+  active.state = 'flying';
+  balls.push(active);
+  active = null;
+  shots++; updateStats();
+  nextBall();
+}
+canvas.addEventListener('pointerup', release);
+canvas.addEventListener('pointercancel', release);
+
+// Space: put the current ball at the back of the rack and bring the next one.
+window.addEventListener('keydown', (e) => {
+  if (e.code === 'Space' && active && !aim && queue.length) {
+    e.preventDefault();
+    queue.push(active.file); active = null; nextBall();
+  }
+});
+
+// ---------- Files in ----------
+const fileInput = document.getElementById('file');
+document.getElementById('pick').onclick = () => fileInput.click();
+fileInput.onchange = () => { addFiles(fileInput.files); fileInput.value = ''; };
+
+let dragDepth = 0;
+window.addEventListener('dragenter', (e) => { e.preventDefault(); dragDepth++; document.body.classList.add('dragging'); });
+window.addEventListener('dragleave', () => { if (--dragDepth <= 0) { dragDepth = 0; document.body.classList.remove('dragging'); } });
+window.addEventListener('dragover', (e) => e.preventDefault());
+window.addEventListener('drop', (e) => {
+  e.preventDefault(); dragDepth = 0; document.body.classList.remove('dragging');
+  addFiles([...e.dataTransfer.files]);
+});
+
+// ---------- Side panels ----------
+function formatSize(n) {
+  if (n < 1024) return n + ' B';
+  if (n < 1024 ** 2) return (n / 1024).toFixed(1) + ' KB';
+  return (n / 1024 ** 2).toFixed(1) + ' MB';
+}
+
+function updateStats() {
+  document.getElementById('left').textContent = queue.length + (active ? 1 : 0);
+  document.getElementById('shots').textContent = shots;
+  document.getElementById('baskets').textContent = baskets;
+}
+
+function renderQueue() {
+  const el = document.getElementById('queue');
+  el.innerHTML = '';
+  const all = (active ? [active.file] : []).concat(queue);
+  all.slice(0, 12).forEach((f, i) => {
+    const c = document.createElement('div');
+    c.className = 'chip' + (i === 0 && active ? ' next' : '');
+    c.textContent = (i === 0 && active ? '🏀 ' : '') + f.name;
+    el.appendChild(c);
+  });
+  if (all.length > 12) {
+    const c = document.createElement('div'); c.className = 'chip'; c.textContent = `+${all.length - 12} more`; el.appendChild(c);
+  }
+  updateStats();
+}
+
+async function loadMade() {
+  const list = document.getElementById('madeList');
+  try {
+    const files = await (await fetch('/files')).json();
+    list.innerHTML = '';
+    if (!files.length) { list.innerHTML = '<li class="empty">Nothing yet. Make a basket!</li>'; return; }
+    for (const f of files) {
+      const li = document.createElement('li');
+      const a = document.createElement('a'); a.href = f.url; a.textContent = f.name; a.title = f.name;
+      const s = document.createElement('small'); s.textContent = formatSize(f.size);
+      li.append(a, s); list.appendChild(li);
+    }
+  } catch { /* server unreachable: keep the old list */ }
+}
+
+// ---------- Basket position switch ----------
+const HELP = {
+  side: 'Pull the ball back and let go to shoot. Space bar drops the current ball back in the rack.',
+  front: 'Pull the ball down for power, sideways to aim, and let go. Space bar skips to the next ball.',
+};
+
+function setMode(m) {
+  // Balls in the air belong to the old court: put them back in the rack.
+  for (const b of balls) if (b.state === 'flying') queue.push(b.file);
+  balls.length = 0;
+  aim = null; canvas.classList.remove('aiming');
+  mode = m;
+  localStorage.setItem('hoopView', m);
+  if (active) active = makeBall(active.file);
+  layout();
+  if (active) { active.x = spawn.x; active.y = spawn.y; }
+  document.querySelectorAll('.view button').forEach((btn) => btn.classList.toggle('on', btn.dataset.mode === m));
+  document.getElementById('help').textContent = HELP[m];
+  renderQueue();
+}
+document.querySelectorAll('.view button').forEach((btn) => { btn.onclick = () => setMode(btn.dataset.mode); });
+
+window.addEventListener('resize', layout);
+setMode(mode);
+loadMade();
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>

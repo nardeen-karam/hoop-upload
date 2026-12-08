@@ -1,0 +1,13 @@
+{
+  "name": "hoop-upload",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Upload files by shooting them into a basketball hoop.",
+  "type": "module",
+  "scripts": {
+    "start": "node server.mjs"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
