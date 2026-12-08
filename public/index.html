@@ -204,6 +204,10 @@ async function score(b) {
   updateStats();
   try {
     const res = await fetch('/upload?name=' + encodeURIComponent(b.file.name), { method: 'POST', body: b.file });
+    // Our server always answers in JSON. Anything else (an HTML page, a 405 from a host's
+    // proxy) means the page is being served without server.mjs running behind it.
+    const isJson = (res.headers.get('content-type') || '').includes('application/json');
+    if (!isJson) throw new Error(`no upload server answered (HTTP ${res.status}). Start it with "npm start".`);
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || res.statusText);
     popups.push({ text: '✓ ' + data.name, x: c.x, y: c.y - 95, life: 120, color: '#8ef0a0' });
